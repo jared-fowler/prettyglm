@@ -12,7 +12,7 @@
 #' @param width Width of plot
 #' @param height Height of plot
 #' @param iteractionplottype If plotting the relativity for an interaction variable you can "facet" or "colour" by one of the interaction variables. Defaults to null.
-#' @param facetorcolourby If iteractionplottype is not Null, then this is the variable in the interaction you want to colour or facet by.
+#' @param facetorcolourby If iteractionplottype is not Null, then this is the variable in the interaction you want to colour or facet by. For a continuous by continuous interaction the relativity is plotted at fixed quantiles (10th, 25th, 50th, 75th, 90th) of this variable. If iteractionplottype is Null, a continuous by continuous interaction is plotted as a heatmap. Confidence intervals are not drawn on the faceted continuous by continuous view.
 #' @param upper_percentile_to_cut For continuous variables this is what percentile to exclude from the upper end of the distribution. Defaults to 0.01, so the maximum percentile of the variable in the plot will be 0.99. Cutting off some of the distribution can help the views if outlier's are present in the data.
 #' @param lower_percentile_to_cut For continuous variables this is what percentile to exclude from the lower end of the distribution. Defaults to 0.01, so the mimimum percentile of the variable in the plot will be 0.01. Cutting off some of the distribution can help the views if outlier's are present in the data.
 #' @param spline_seperator string of the spline separator. For example AGE_0_25 would be "_".
@@ -85,6 +85,21 @@
 #'                     model_object = survival_model3,
 #'                     spline_seperator = '_',
 #'                     iteractionplottype = 'facet')
+#'
+#' # Continuous by continuous interaction
+#' survival_model4 <- stats::glm(Survived ~ Sex + Age + Fare + Age:Fare,
+#'                               data = titanic,
+#'                               family = binomial(link = 'logit'))
+#'
+#' # heatmap of the relativity over both variables
+#' pretty_relativities(feature_to_plot = 'Age:Fare',
+#'                     model_object = survival_model4)
+#'
+#' # relativity against Age at fixed quantiles of Fare
+#' pretty_relativities(feature_to_plot = 'Age:Fare',
+#'                     model_object = survival_model4,
+#'                     iteractionplottype = 'colour',
+#'                     facetorcolourby = 'Fare')
 #' @export
 #' @importFrom tibble "tibble"
 #' @importFrom tidyselect "all_of"
@@ -110,7 +125,11 @@ pretty_relativities <- function(feature_to_plot, model_object, plot_approx_ci = 
   base::eval(base::parse(text = base::paste('relativity <- function(estimate) { return(' , relativity_transform , ')}', sep='')))
 
   # Extract training data from model object (errors clearly on unsupported models / predictor types)
-  training_data <- get_model_data(model_object, check_predictors = TRUE)
+  training_data <- get_model_data(model_object, check_predictors = TRUE,
+                                  check_vars = base::unlist(base::strsplit(feature_to_plot, ':')))
+
+  # Keep the variable order the user typed (feature_to_plot may be flipped below to match the model)
+  user_vars <- base::unlist(base::strsplit(feature_to_plot, ':'))
 
   # Tidy model coefficients
   complete_factor_summary_df <- prettyglm::pretty_coefficients(model_object = model_object, relativity_transform = relativity_transform, return_data = T, spline_seperator = spline_seperator)
@@ -1352,130 +1371,227 @@ pretty_relativities <- function(feature_to_plot, model_object, plot_approx_ci = 
        return(p_return)
      }
   } else if (base::unique(dplyr::filter(complete_factor_summary_df, Variable == feature_to_plot)$Effect) == "ctsctsinteraction"){
-  #cts cts interaction ------------------------------------------------------------------
-  complete_factor_summary_df <- complete_factor_summary_df %>%
-    dplyr::mutate(Approx_Upper_95CI = (Relativity + 2*relativity(Std.error)),
-                  Approx_Lower_95CI = (Relativity - 2*relativity(Std.error)))  %>%
-    tidyr::pivot_longer(cols = c(Relativity, Approx_Upper_95CI, Approx_Lower_95CI)) %>%
-    dplyr::filter(., Variable == feature_to_plot) %>%
-    dplyr::select(name,value)
+    # cts cts interaction ------------------------------------------------------------------
+    # Relativity of the interaction term over both variables, in the order the user typed them.
+    # Default is a heatmap; 'colour' / 'facet' draw relativity against one variable at fixed quantiles of the other.
+    interaction_row <- dplyr::filter(complete_factor_summary_df, Variable == feature_to_plot)
+    relativity_value <- interaction_row$Relativity[1]
+    ci_width <- 2*relativity(interaction_row$Std.error[1])
 
-  variableone <- base::unlist(base::strsplit(feature_to_plot, ':'))[2]
-  variabletwo <- base::unlist(base::strsplit(feature_to_plot, ':'))[1]
+    # grid over the plotted range of a variable (after cutting percentiles)
+    var_limits <- function(v) {
+      as.numeric(stats::quantile(training_data[[v]], probs = c(lower_percentile_to_cut, 1-upper_percentile_to_cut), na.rm = T))
+    }
+    var_grid <- function(v, n) {
+      lims <- var_limits(v)
+      base::seq(lims[1], lims[2], length.out = n)
+    }
 
-  product_data <- training_data %>%
-    dplyr::select(tidyselect::all_of(variableone), tidyselect::all_of(variabletwo)) %>%
-    dplyr::mutate(product = base::get(variableone)*base::get(variabletwo))
+    if (base::is.null(iteractionplottype)){
+      # Heatmap ------------------------------------------------------------------------------
+      var_x <- user_vars[1]
+      var_y <- user_vars[2]
+      x_grid <- var_grid(var_x, 50)
+      y_grid <- var_grid(var_y, 50)
+      # plotly heatmap z: rows are y, columns are x
+      z <- base::outer(y_grid, x_grid)*relativity_value
 
-  fit <- dplyr::select(product_data, product) %>%
-    dplyr::select(., c('product')) %>%
-    dplyr::filter(product <= as.numeric(stats::quantile(dplyr::select(product_data, tidyselect::all_of('product')), probs=c(1-upper_percentile_to_cut), na.rm = T))) %>%
-    dplyr::filter(product >= as.numeric(stats::quantile(dplyr::select(product_data, tidyselect::all_of('product')), probs=c(lower_percentile_to_cut), na.rm = T))) %>%
-    dplyr::pull() %>%
-    stats::density()
+      # training data inside the plotted range, so users can see where the data is
+      x_lims <- var_limits(var_x)
+      y_lims <- var_limits(var_y)
+      x_data <- training_data[[var_x]]
+      y_data <- training_data[[var_y]]
+      in_range <- !base::is.na(x_data) & !base::is.na(y_data) &
+        x_data >= x_lims[1] & x_data <= x_lims[2] & y_data >= y_lims[1] & y_data <= y_lims[2]
 
-  plot_data <- tibble::tibble(var_range = base::seq(stats::quantile(dplyr::select(product_data, product), probs=c(lower_percentile_to_cut), na.rm = T), stats::quantile(dplyr::select(product_data, product), probs=c(1-upper_percentile_to_cut), na.rm = T),length.out =100),
-                              relativity_value = dplyr::pull(dplyr::select(dplyr::filter(complete_factor_summary_df, name == 'Relativity'), 'value')),
-                              upper_95_ci = dplyr::pull(dplyr::select(dplyr::filter(complete_factor_summary_df, name == 'Approx_Upper_95CI'), 'value')),
-                              lower_95_ci = dplyr::pull(dplyr::select(dplyr::filter(complete_factor_summary_df, name == 'Approx_Lower_95CI'), 'value'))) %>%
-    dplyr::mutate(feature_relativity = var_range*relativity_value) %>%
-    dplyr::mutate(feature_upper_95_ci = var_range*upper_95_ci) %>%
-    dplyr::mutate(feature_lower_95_ci = var_range*lower_95_ci) %>%
-    dplyr::select(-c(relativity_value, upper_95_ci,lower_95_ci))
+      p_return <- plotly::plot_ly(height = height,
+                                  width = width) %>%
+        plotly::add_trace(x = x_grid,
+                          y = y_grid,
+                          z = z,
+                          type = 'heatmap',
+                          name = relativity_label,
+                          colorbar = list(title = relativity_label),
+                          hovertemplate = base::paste0(var_x, ': %{x:.3g}<br>', var_y, ': %{y:.3g}<br>',
+                                                       relativity_label, ': %{z:.3g}<extra></extra>')) %>%
+        plotly::add_trace(x = x_data[in_range],
+                          y = y_data[in_range],
+                          type = 'scatter',
+                          mode = 'markers',
+                          name = 'Training data',
+                          marker = list(size = 4, color = 'rgba(0,0,0,0.25)'),
+                          hoverinfo = 'skip') %>%
+        plotly::layout(xaxis = list(title = var_x, zeroline = FALSE),
+                       yaxis = list(title = var_y, zeroline = FALSE),
+                       legend = list(orientation = "h",
+                                     y = -0.2,
+                                     x = 0.35,
+                                     title = ''),
+                       title = base::paste(relativity_label, 'for', base::paste(user_vars, collapse = ':')),
+                       autosize = T,
+                       margin = list(b = 50, l = 50, r=80))
+      return(p_return)
+    } else if (iteractionplottype %in% c('colour', 'facet')){
+      # Slice lines ------------------------------------------------------------------------
+      if (base::is.null(facetorcolourby) || !(facetorcolourby %in% user_vars)){
+        facetorcolourby <- user_vars[2]
+        base::message(base::paste0("Continuous and continuous interaction detected, defaulting to facetorcolourby = ", facetorcolourby))
+      }
+      slicevariable <- facetorcolourby
+      xaxisvariable <- base::setdiff(user_vars, slicevariable)
 
-  if (plot_approx_ci == T){
-    # plot density and relativity
-    p_return <- plotly::plot_ly(plot_data,
-                                height = height,
-                                width = width) %>%
-      plotly::add_trace(x = ~var_range,
-                        y = ~feature_relativity,
-                        type="scatter",
-                        mode="lines",
-                        name = relativity_label,
-                        line = list(width = 4, color = 'black'),
-                        yaxis = "y2") %>%
-      plotly::add_trace(x = ~var_range,
-                        y = ~feature_upper_95_ci,
-                        type="scatter",
-                        mode="lines",
-                        name = 'Approx Upper 95 CI',
-                        line = list(width = 4, color = 'grey',  dash = 'dash'),
-                        yaxis = "y2") %>%
-      plotly::add_trace(x = ~var_range,
-                        y = ~feature_lower_95_ci,
-                        type="scatter",
-                        mode="lines",
-                        name = 'Approx Lower 95 CI',
-                        line = list(width = 4, color = 'grey',  dash = 'dash'),
-                        yaxis = "y2") %>%
-      plotly::add_trace(x = fit$x,
-                        y = fit$y,
-                        type = "scatter",
-                        mode = "lines",
-                        fill = "tozeroy",
-                        yaxis = "y",
-                        name = "Density",
-                        fillcolor = 'rgba(221,221,221,0.5)',
-                        line  = list(color = 'rgba(221,221,221,0.7)')) %>%
-      plotly::layout(yaxis = list(side = 'right',
-                                  title = 'Density',
-                                  zeroline = FALSE),
-                     yaxis2 = list(side = 'left',
-                                   title = relativity_label,
-                                   showgrid = F,
-                                   zeroline = FALSE,
-                                   overlaying = 'y'),
-                     legend = list(orientation = "h",
-                                   y = -0.2,
-                                   x = 0.12,
-                                   title = ''),
-                     xaxis = list(title = feature_to_plot,
-                                  zeroline = FALSE),
-                     title = base::paste(relativity_label, 'for', feature_to_plot),
-                     autosize = T,
-                     margin = list(b = 50, l = 50, r=80))
-    return(p_return)
-  } else{
-    # plot density and relativity
-    p_return <- plotly::plot_ly(plot_data,
-                                height = height,
-                                width = width) %>%
-      plotly::add_trace(x = ~var_range,
-                        y = ~feature_relativity,
-                        type="scatter",
-                        mode="lines",
-                        name = relativity_label,
-                        line = list(width = 4, color = 'black'),
-                        yaxis = "y2") %>%
-      plotly::add_trace(x = fit$x,
-                        y = fit$y,
-                        type = "scatter",
-                        mode = "lines",
-                        fill = "tozeroy",
-                        yaxis = "y",
-                        name = "Density",
-                        fillcolor = 'rgba(221,221,221,0.5)',
-                        line  = list(color = 'rgba(221,221,221,0.7)')) %>%
-      plotly::layout(yaxis = list(side = 'right',
-                                  title = 'Density',
-                                  zeroline = FALSE),
-                     yaxis2 = list(side = 'left',
-                                   title = relativity_label,
-                                   showgrid = F,
-                                   zeroline = FALSE,
-                                   overlaying = 'y'),
-                     legend = list(orientation = "h",
-                                   y = -0.2,
-                                   x = 0.12,
-                                   title = ''),
-                     xaxis = list(title = feature_to_plot,
-                                  zeroline = FALSE),
-                     title = base::paste(relativity_label, 'for', feature_to_plot),
-                     autosize = T,
-                     margin = list(b = 50, l = 50, r=80))
-    return(p_return)
-  }
+      # slice the other variable at fixed quantiles
+      slice_probs <- c(0.1, 0.25, 0.5, 0.75, 0.9)
+      slice_values <- stats::quantile(training_data[[slicevariable]], probs = slice_probs, na.rm = T, names = F)
+      keep <- !base::duplicated(slice_values)
+      slice_values <- slice_values[keep]
+      slice_labels <- base::paste0(slicevariable, ' = ', base::signif(slice_values, 3), ' (', slice_probs[keep]*100, 'th pct)')
+      numberofslices <- base::length(slice_values)
+      slice_colours <- RColorBrewer::brewer.pal(base::max(3, numberofslices), "Set2")[1:numberofslices]
+
+      # x axis grid and density
+      x_grid <- var_grid(xaxisvariable, 100)
+      x_lims <- var_limits(xaxisvariable)
+      x_data <- training_data[[xaxisvariable]]
+      fit <- stats::density(x_data[!base::is.na(x_data) & x_data >= x_lims[1] & x_data <= x_lims[2]])
+
+      slice_data <- function(s) {
+        tibble::tibble(var_range = x_grid,
+                       feature_relativity = x_grid*s*relativity_value,
+                       feature_upper_95_ci = x_grid*s*(relativity_value + ci_width),
+                       feature_lower_95_ci = x_grid*s*(relativity_value - ci_width))
+      }
+
+      if (iteractionplottype == 'colour'){
+        p_return <- plotly::plot_ly(height = height,
+                                    width = width)
+        for (l in 1:numberofslices){
+          plot_data <- slice_data(slice_values[l])
+          p_return <- p_return %>%
+            plotly::add_trace(data = plot_data,
+                              x = ~var_range,
+                              y = ~feature_relativity,
+                              type = "scatter",
+                              mode = "lines",
+                              name = slice_labels[l],
+                              legendgroup = slice_labels[l],
+                              line = list(width = 4, color = slice_colours[l]),
+                              yaxis = "y2")
+          if (plot_approx_ci == T){
+            p_return <- p_return %>%
+              plotly::add_trace(data = plot_data,
+                                x = ~var_range,
+                                y = ~feature_upper_95_ci,
+                                type = "scatter",
+                                mode = "lines",
+                                name = base::paste(slice_labels[l], 'Approx Upper 95 CI'),
+                                legendgroup = slice_labels[l],
+                                showlegend = F,
+                                line = list(width = 2, color = slice_colours[l], dash = 'dash'),
+                                yaxis = "y2") %>%
+              plotly::add_trace(data = plot_data,
+                                x = ~var_range,
+                                y = ~feature_lower_95_ci,
+                                type = "scatter",
+                                mode = "lines",
+                                name = base::paste(slice_labels[l], 'Approx Lower 95 CI'),
+                                legendgroup = slice_labels[l],
+                                showlegend = F,
+                                line = list(width = 2, color = slice_colours[l], dash = 'dash'),
+                                yaxis = "y2")
+          }
+        }
+        p_return <- p_return %>%
+          plotly::add_trace(x = fit$x,
+                            y = fit$y,
+                            type = "scatter",
+                            mode = "lines",
+                            fill = "tozeroy",
+                            yaxis = "y",
+                            name = "Density",
+                            fillcolor = 'rgba(221,221,221,0.5)',
+                            line  = list(color = 'rgba(221,221,221,0.7)')) %>%
+          plotly::layout(yaxis = list(side = 'right',
+                                      title = 'Density',
+                                      zeroline = FALSE),
+                         yaxis2 = list(side = 'left',
+                                       title = relativity_label,
+                                       showgrid = F,
+                                       zeroline = FALSE,
+                                       overlaying = 'y'),
+                         legend = list(orientation = "h",
+                                       y = -0.2,
+                                       x = 0.1,
+                                       title = ''),
+                         xaxis = list(title = xaxisvariable,
+                                      zeroline = FALSE),
+                         title = base::paste(relativity_label, 'for', base::paste(user_vars, collapse = ':'), 'coloured by', slicevariable),
+                         autosize = T,
+                         margin = list(b = 50, l = 50, r=80))
+        return(p_return)
+      } else {
+        plotlist <- list()
+        for (l in 1:numberofslices){
+          plot_data <- slice_data(slice_values[l])
+          plotlist[[l]] <- plotly::plot_ly(plot_data,
+                                           height = height,
+                                           width = width,
+                                           showlegend = base::ifelse(l==1,T,F)) %>%
+            plotly::add_trace(x = ~var_range,
+                              y = ~feature_relativity,
+                              type = "scatter",
+                              mode = "lines",
+                              name = relativity_label,
+                              legendgroup = relativity_label,
+                              line = list(color = 'black', width = 4),
+                              yaxis = "y2")
+          # CI lines are left off the facet view: the panels are too small to read them
+          plotlist[[l]] <- plotlist[[l]] %>%
+            plotly::add_trace(x = fit$x,
+                              y = fit$y,
+                              type = "scatter",
+                              mode = "lines",
+                              fill = "tozeroy",
+                              yaxis = "y",
+                              name = "Density",
+                              legendgroup = "Density",
+                              fillcolor = 'rgba(221,221,221,0.5)',
+                              line  = list(color = 'rgba(221,221,221,0.7)')) %>%
+            plotly::layout(yaxis = list(side = 'right',
+                                        title = 'Density',
+                                        zeroline = FALSE),
+                           yaxis2 = list(side = 'left',
+                                         title = relativity_label,
+                                         showgrid = F,
+                                         zeroline = FALSE,
+                                         overlaying = base::paste0('y', as.character((l-1)*2 + 1))),
+                           xaxis = list(title = xaxisvariable,
+                                        zeroline = FALSE)) %>%
+            plotly::add_annotations(x = 0.5,
+                                    y = 1.05,
+                                    xref = "paper",
+                                    yref = "paper",
+                                    text = base::paste0('<b>', slice_labels[l], '</b>'),
+                                    showarrow = F)
+        }
+        p_return <- plotly::subplot(plotlist,
+                                    nrows = numberofslices,
+                                    titleY = T,
+                                    titleX = T,
+                                    margin = 0.07,
+                                    shareY = F,
+                                    shareX = T) %>%
+          plotly::layout(title = base::paste(relativity_label, 'for', base::paste(user_vars, collapse = ':'), 'interaction', 'faceted by', slicevariable),
+                         legend = list(orientation = "h",
+                                       y = -0.2,
+                                       x = 0.15,
+                                       title = ''),
+                         autosize = T,
+                         margin = list(b = 50, l = 50, r=80))
+        return(p_return)
+      }
+    } else{
+      base::warning("iteractionplottype must be either 'colour', 'facet' or NULL. You have entered an invalid argument and no plot will be produced ")
+    }
   }
 }
-

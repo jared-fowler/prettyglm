@@ -4,7 +4,12 @@
 \alias{get_model_data}
 \title{get_model_data}
 \usage{
-get_model_data(model_object, data_set = NULL, check_predictors = FALSE)
+get_model_data(
+  model_object,
+  data_set = NULL,
+  check_predictors = FALSE,
+  check_vars = NULL
+)
 }
 \arguments{
 \item{model_object}{\code{\link[stats]{glm}} or \code{\link[stats]{lm}} model object. Can be `NULL` if `data_set` is supplied.}
@@ -12,6 +17,8 @@ get_model_data(model_object, data_set = NULL, check_predictors = FALSE)
 \item{data_set}{Optional data frame. If supplied it is returned as is.}
 
 \item{check_predictors}{Set to TRUE to error on predictor types relativity plots can't handle (character, ordered factor).}
+
+\item{check_vars}{Optional character vector of variable names. If supplied, only these predictors are checked.}
 }
 \value{
 A data frame.

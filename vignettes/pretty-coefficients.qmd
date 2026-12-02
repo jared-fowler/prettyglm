@@ -111,7 +111,7 @@ Fit a logistic regression model:
 
 ```{r}
 survival_model <- glm(
-  Survived ~ Pclass + Sex + Age + Fare + Embarked + SibSp + Parch + Cabintype,
+  Survived ~ Pclass + Sex + Age + Fare + Embarked + SibSp + Parch + Cabintype + Age:Fare,
   data = titanic,
   family = binomial(link = 'logit')
 )
@@ -121,6 +121,18 @@ Display pretty coefficients:
 
 ```{r}
 pretty_coefficients(survival_model, type_iii = 'Wald')
+```
+
+```{r}
+pretty_relativities(feature_to_plot ="Age:Fare",
+              model_object = survival_model,
+              spline_seperator = "_")
+
+
+pretty_relativities(feature_to_plot = 'Age:Fare',
+                     model_object = survival_model,
+                     iteractionplottype = 'colour',
+                     facetorcolourby = 'Fare')
 ```
 
 ## Advanced Features
@@ -166,6 +178,7 @@ pretty_relativities(feature_to_plot ="Age",
               model_object = survival_model_spline,
               spline_seperator = "_")
 ```
+
 
 
 ### Custom Transformations and Variable Importance

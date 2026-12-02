@@ -7,15 +7,19 @@
 #' @param model_object \code{\link[stats]{glm}} or \code{\link[stats]{lm}} model object. Can be `NULL` if `data_set` is supplied.
 #' @param data_set Optional data frame. If supplied it is returned as is.
 #' @param check_predictors Set to TRUE to error on predictor types relativity plots can't handle (character, ordered factor).
+#' @param check_vars Optional character vector of variable names. If supplied, only these predictors are checked.
 #'
 #' @return A data frame.
 #'
 #' @keywords internal
 #'
-get_model_data <- function(model_object, data_set = NULL, check_predictors = FALSE) {
+get_model_data <- function(model_object, data_set = NULL, check_predictors = FALSE, check_vars = NULL) {
   # Check the predictor types the plots can't handle ---------------------------------------------
   if (check_predictors && !base::is.null(model_object)) {
     data_classes <- base::attr(stats::terms(model_object), "dataClasses")
+    if (!base::is.null(check_vars)) {
+      data_classes <- data_classes[base::names(data_classes) %in% check_vars]
+    }
     chr_cols <- base::names(data_classes)[data_classes == 'character']
     if (base::length(chr_cols) > 0) {
       base::stop(base::paste0("Character predictors are not supported: ", base::paste(chr_cols, collapse = ", "),

@@ -42,7 +42,7 @@ pretty_relativities(
 
 \item{iteractionplottype}{If plotting the relativity for an interaction variable you can "facet" or "colour" by one of the interaction variables. Defaults to null.}
 
-\item{facetorcolourby}{If iteractionplottype is not Null, then this is the variable in the interaction you want to colour or facet by.}
+\item{facetorcolourby}{If iteractionplottype is not Null, then this is the variable in the interaction you want to colour or facet by. For a continuous by continuous interaction the relativity is plotted at fixed quantiles (10th, 25th, 50th, 75th, 90th) of this variable. If iteractionplottype is Null, a continuous by continuous interaction is plotted as a heatmap. Confidence intervals are not drawn on the faceted continuous by continuous view.}
 
 \item{upper_percentile_to_cut}{For continuous variables this is what percentile to exclude from the upper end of the distribution. Defaults to 0.01, so the maximum percentile of the variable in the plot will be 0.99. Cutting off some of the distribution can help the views if outlier's are present in the data.}
 
@@ -122,4 +122,19 @@ pretty_relativities(feature_to_plot = 'Sex:Fare',
                     model_object = survival_model3,
                     spline_seperator = '_',
                     iteractionplottype = 'facet')
+
+# Continuous by continuous interaction
+survival_model4 <- stats::glm(Survived ~ Sex + Age + Fare + Age:Fare,
+                              data = titanic,
+                              family = binomial(link = 'logit'))
+
+# heatmap of the relativity over both variables
+pretty_relativities(feature_to_plot = 'Age:Fare',
+                    model_object = survival_model4)
+
+# relativity against Age at fixed quantiles of Fare
+pretty_relativities(feature_to_plot = 'Age:Fare',
+                    model_object = survival_model4,
+                    iteractionplottype = 'colour',
+                    facetorcolourby = 'Fare')
 }
